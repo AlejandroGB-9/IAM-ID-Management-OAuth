@@ -187,7 +187,7 @@ def register():
         <label>Password</label><input name="password" type="password" required>
         <div><input type="submit" value="Create account" class="btn"></div>
         </br>
-        <button class="google-btn" onclick="location.href='/login' AND request.method='OTHER'"> <img src="/static/google-icon.svg" alt="Google icon" class="g-icon"> <span>Sign in with Google</span> </button>
+        <button class="google-btn" onclick="location.href='/login?google=1'"> <img src="/static/google-icon.svg" alt="Google icon" class="g-icon"> <span>Sign in with Google</span> </button>
     </form>
     """
     return render_page(html, title="Register")
@@ -199,24 +199,7 @@ def login():
     if current_user.is_authenticated:
         return redirect(url_for('index'))
 
-    if request.method == 'POST':
-        u = request.form.get('username', '')
-        i = hashlib.sha512(u.encode('utf-8')).hexdigest().encode('utf-8')[:16].decode('utf-8', 'ignore')
-        p = request.form.get('password', '')
-        passwd = hashlib.sha512((i + p).encode('utf-8')).hexdigest()
-        print("Creds are:" + "\nID: " + i + "\nUser: " + u + "\nPassword: " + passwd)
-        try:
-            user, verify = User.get_user(u)
-            if not user:
-                return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed")
-            if verify != passwd or user.id != i:
-                return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed")
-            login_user(user)
-            return redirect(url_for("index"))
-        except Exception as e:
-            return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed")
-
-    if request.method == 'OTHER':
+    if request.args.get("google") == "1":
         # Find out what URL to hit for Google login
         google_provider_cfg = get_google_provider_cfg()
         authorization_endpoint = google_provider_cfg["authorization_endpoint"]
@@ -229,14 +212,53 @@ def login():
         )
         return redirect(request_uri)
 
+    if request.method == 'POST':
+        login_type = request.form.get("login_type")
+        if login_type == "password":
+            u = request.form.get('username', '')
+            i = hashlib.sha512(u.encode('utf-8')).hexdigest().encode('utf-8')[:16].decode('utf-8', 'ignore')
+            p = request.form.get('password', '')
+            passwd = hashlib.sha512((i + p).encode('utf-8')).hexdigest()
+            print("Creds are:" + "\nID: " + i + "\nUser: " + u + "\nPassword: " + passwd)
+            try:
+                user, verify = User.get_user(u)
+                if not user:
+                    return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed")
+                if verify != passwd or user.id != i:
+                    return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed")
+                login_user(user)
+                return redirect(url_for("index"))
+            except Exception as e:
+                return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed")
+
+        elif login_type == "google":
+            # Find out what URL to hit for Google login
+            google_provider_cfg = get_google_provider_cfg()
+            authorization_endpoint = google_provider_cfg["authorization_endpoint"]
+            # Use library to construct the request for Google login and provide
+            # scopes that let you retrieve user's profile from Google
+            request_uri = client.prepare_request_uri(
+                authorization_endpoint,
+                redirect_uri=request.base_url + "/callback",
+                scope=["openid", "email", "profile"],
+            )
+            return redirect(request_uri)
+
     html = """
     <h2>Sign in</h2>
     <form method="post" class="form">
-      <label>Username</label><input name="username" required>
-      <label>Password</label><input name="password" type="password" required>
-      <div><input type="submit" value="Sign in" class="btn"></div>
-      </br>
-      <button class="google-btn" onclick="request.method='OTHER'"> <img src="/static/google-icon.svg" alt="Google icon" class="g-icon"> <span>Sign in with Google</span> </button>
+        <input type="hidden" name="login_type" value="password">
+        <label>Username</label><input name="username" required>
+        <label>Password</label><input name="password" type="password" required>
+        <input type="submit" value="Sign in" class="btn">
+    </form>
+    </br>
+    <form method="post">
+        <input type="hidden" name="login_type" value="google">
+        <button class="google-btn">
+            <img src="/static/google-icon.svg" class="g-icon">
+            <span>Sign in with Google</span>
+        </button>
     </form>
     """
     return render_page(html, title="Sign in")
@@ -275,13 +297,17 @@ def callback():
         return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed"), 400
 
     #Create a user in your db with the information provided by Google
+
+    i = hashlib.sha512(users_name.encode('utf-8')).hexdigest().encode('utf-8')[:16].decode('utf-8', 'ignore')
+    passwd = hashlib.sha512((i + "Google").encode('utf-8')).hexdigest()
+
     user = User(
         id_=unique_id, name=users_name, email=users_email
     )
 
     #If not exists add it to the database.
     if not User.get(unique_id):
-        User.create(unique_id, users_name, users_email)
+        User.create(unique_id, users_name, users_email, passwd)
 
     #Begin user session by logging the user in
     login_user(user)
