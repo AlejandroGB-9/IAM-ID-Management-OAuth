@@ -62,7 +62,7 @@ BASE_HTML = """
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>{{ title or "uSocial" }}</title>
+  <title>{{ title or "AdollaSocial" }}</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -70,7 +70,7 @@ BASE_HTML = """
     <div class="wrap">
       <div class="brand">
         <div class="brand-text">
-          <div class="title">&#x1F5FC; uSocial</div>
+          <div class="title">&#x1F5FC; AdollaSocial</div>
           <div class="subtitle">A social app under development</div>
         </div>
       </div>
@@ -106,7 +106,7 @@ BASE_HTML = """
 
   <footer class="site-footer">
     <div class="wrap">
-      <span>uSocial — a social app for people</span>
+      <span>AdollaSocial — a social app for people</span>
     </div>
   </footer>
 </body>
@@ -128,7 +128,7 @@ def index():
         return redirect(url_for('login'))
 
     html = """
-    <h1>Welcome to uSocial &#x1F44B;!</h1>
+    <h1>Welcome to AdollaSocial &#x1F44B;!</h1>
     <div class="grid">
       <div class="tile">
         <h3>Getting started</h3>
@@ -144,7 +144,7 @@ def index():
       </div>
     </div>
     """
-    return render_page(html, title="Home - uSocial")
+    return render_page(html, title="Home - AdollaSocial")
 
 #Credentials validation
 def validate_text(u):
