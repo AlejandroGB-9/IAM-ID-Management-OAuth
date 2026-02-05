@@ -31,17 +31,39 @@ class User(UserMixin):
         if not user:
             return None
 
+        passwd = user[3]
         user = User(
-            id_=user[0], name=user[1], email=user[2], passwd=user[3]
+            id_=user[0], name=user[1], email=user[2]
         )
-        return user
+        return user, passwd
 
     @staticmethod
     def create(id_, name, email, passwd):
         db = get_db()
         db.execute(
             "INSERT INTO user (id, name, email, passwd) "
-            "VALUES (?, ?, ?)",
+            "VALUES (?, ?, ?, ?)",
             (id_, name, email, passwd),
         )
         db.commit()
+
+    @staticmethod
+    def comment(user, comment):
+        db = get_db()
+        db.execute(
+            "INSERT INTO messages (user, comment) "
+            "VALUES (?, ?)",
+            (user, comment),
+        )
+        db.commit()
+
+    @staticmethod
+    def retrieve_comments():
+        db = get_db()
+        rows = db.execute(
+            "SELECT user, comment FROM messages ORDER BY id DESC LIMIT 50;"
+        ).fetchall()
+        if not rows:
+            return None
+        return rows
+        

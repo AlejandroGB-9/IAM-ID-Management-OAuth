@@ -58,7 +58,7 @@ html,body{height:100%;margin:0;background:var(--bg);font-family:var(--sans);colo
 
 /* Forms */
 .form label{display:block;font-weight:600;margin:10px 0 6px;font-size:13px}
-.form input[type="text"], .form input[type="password"], .form input[type="file"], .form textarea, .form input[name="username"], .form input[name="password"]{
+.form input[type="text"], .form input[type="password"], .form input[type="file"], .form textarea, .form input[name="username"], .form input[name="password"], .form input[name="email"]{
   width:100%;padding:10px;border-radius:6px;border:1px solid var(--border);background:#fff;color:var(--title);font-size:14px
 }
 .form textarea{resize:vertical}

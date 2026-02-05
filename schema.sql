@@ -7,6 +7,6 @@ CREATE TABLE IF NOT EXISTS user (
 
 CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user TEXT,
-        comment TEXT
+        user TEXT NOT NULL,
+        comment TEXT NOT NULL
       );

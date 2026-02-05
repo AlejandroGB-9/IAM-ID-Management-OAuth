@@ -21,7 +21,7 @@ import requests
 from dotenv import load_dotenv
 
 # Internal imports
-from db import init_db_command
+from db import init_db, init_app
 from user import User
 
 # Configuration
@@ -30,24 +30,22 @@ GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", None)
 GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", None)
 GOOGLE_DISCOVERY_URL = ("https://accounts.google.com/.well-known/openid-configuration")
 
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
-UPLOAD_FOLDER = os.path.join(APP_DIR, 'uploads')
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
-
-# Flask setup
 app = Flask(__name__)
 app.secret_key = os.environ.get("APP_SECRET_KEY") or os.urandom(50)
+app.config['UPLOAD_FOLDER'] = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'uploads')
+app.config['DB_PATH'] = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sqlite_db.db')
+os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+
+with app.app_context():
+    try:
+        init_db()
+        print("Database initialized successfully!")
+    except sqlite3.OperationalError as e:
+        print(f"Error initializing database: {e}")
 
 # User session managemenent
 login_manager = LoginManager()
 login_manager.init_app(app)
-
-# DB setup
-
-try:
-    init_db_command()
-except sqlite3.OperationalError:
-    pass
 
 # OAuth 2 client setup
 client = WebApplicationClient(GOOGLE_CLIENT_ID)
@@ -77,16 +75,16 @@ BASE_HTML = """
         </div>
       </div>
 
-      {% if session.get('username') %}
+      {% if current_user.is_authenticated %}
         <nav class="top-nav">
           <a href="/">Home</a>
           <a href="/messages">Messages</a>
-          <a href="/comment">Comments</a>
+          <a href="/comment">Comment</a>
           <a href="/upload">Uploads</a>
-          <a href="/run">Admin</a>
+          <!-- <a href="/run">Admin</a> -->
         </nav>
         <div class="user-area">
-          <div class="badge">Signed in as <strong>{{ session.get('username') }}</strong></div>
+          <div class="badge">Signed in as <strong>{{ current_user.name }}</strong></div>
           <a class="btn ghost" href="/logout">Sign out</a>
         </div>
       {% else %}
@@ -156,12 +154,10 @@ def validate_text(u):
         return False, "El nombre de usuario o contraseña debe tener entre 3 y 30 caracteres."
     if not re.match(r"^[A-Za-z0-9_.\-=' ]+$", u):
         return False, "Nombre de usuario o contraseña inválida. Solo se permiten letras, números, '_' , '-' y '.'."
-    if u.lower() == 'admin':
-        return False, "El nombre de usuario o contraseña está reservado y no se puede registrar."
     return True, ""
 
 #Register form of webpage
-@app.route('/register', methods=['POST'])
+@app.route('/register', methods=['GET','POST'])
 def register():
     #If user already logged, register form not shown
     if current_user.is_authenticated:
@@ -169,16 +165,16 @@ def register():
     if request.method == 'POST':
         e = request.form.get('email', '')
         u = request.form.get('username', '')
-        i = os.urandom(50) #hash of username
+        i = hashlib.sha512(u.encode('utf-8')).hexdigest().encode('utf-8')[:16].decode('utf-8', 'ignore')
         p = request.form.get('password', '')
-        #SQL injection vulnerable via direct formatting and storing plaintext passwords
+        passwd = hashlib.sha512((i + p).encode('utf-8')).hexdigest()
         try:
             if not validate_text(u) or not validate_text(p):
               raise Exception("Invalidate string")
             user = User(id_=i, name=u, email=e)
-            if not User.get(unique_id):
-                User.create(unique_id, users_name, users_email, p)
-            login_user(user)
+            if not User.get(i):
+                User.create(i, u, e, passwd)
+                logout_user()
             return render_page("<h2>Registered</h2><p>Account created. <a href='/login'>Login</a></p>", title="Registered")
         except Exception as e:
             return render_page("<h2>Error registering</h2><p class='alert alert-danger'>%s</p>" % str(e), title="Error")
@@ -187,17 +183,17 @@ def register():
     <h2>Register</h2>
     <form method="post" class="form">
         <label>Email</label><input name="email" required>
-      <label>Username</label><input name="username" required>
-      <label>Password</label><input name="password" type="password" required>
-      <div><input type="submit" value="Create account" class="btn"></div>
-      </br>
-      <button class="google-btn" onclick="location.href='/login' AND request.method='OTHER'"> <img src="/static/google-icon.svg" alt="Google icon" class="g-icon"> <span>Sign in with Google</span> </button>
+        <label>Username</label><input name="username" required>
+        <label>Password</label><input name="password" type="password" required>
+        <div><input type="submit" value="Create account" class="btn"></div>
+        </br>
+        <button class="google-btn" onclick="location.href='/login' AND request.method='OTHER'"> <img src="/static/google-icon.svg" alt="Google icon" class="g-icon"> <span>Sign in with Google</span> </button>
     </form>
     """
     return render_page(html, title="Register")
 
-#Login form of webpage
-@app.route('/login', methods=['POST'])
+#   Login form of webpage
+@app.route('/login', methods=['GET','POST'])
 def login():
     #If user already logged, login form not shown, direct access to webpage
     if current_user.is_authenticated:
@@ -205,19 +201,22 @@ def login():
 
     if request.method == 'POST':
         u = request.form.get('username', '')
+        i = hashlib.sha512(u.encode('utf-8')).hexdigest().encode('utf-8')[:16].decode('utf-8', 'ignore')
         p = request.form.get('password', '')
+        passwd = hashlib.sha512((i + p).encode('utf-8')).hexdigest()
+        print("Creds are:" + "\nID: " + i + "\nUser: " + u + "\nPassword: " + passwd)
         try:
-            user = User(name=u)
-            if not User.get_user(u):
+            user, verify = User.get_user(u)
+            if not user:
                 return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed")
-            if user.passwd != p:
+            if verify != passwd or user.id != i:
                 return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed")
             login_user(user)
             return redirect(url_for("index"))
         except Exception as e:
             return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed")
 
-    if request.method = 'OTHER':
+    if request.method == 'OTHER':
         # Find out what URL to hit for Google login
         google_provider_cfg = get_google_provider_cfg()
         authorization_endpoint = google_provider_cfg["authorization_endpoint"]
@@ -273,7 +272,7 @@ def callback():
         users_email = userinfo_response.json()["email"]
         users_name = userinfo_response.json()["given_name"]
     else:
-        return "User email not available or not verified by Google.", 400
+        return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed"), 400
 
     #Create a user in your db with the information provided by Google
     user = User(
@@ -282,7 +281,7 @@ def callback():
 
     #If not exists add it to the database.
     if not User.get(unique_id):
-        User.create(unique_id, users_name, users_email, "none") #hash of password
+        User.create(unique_id, users_name, users_email)
 
     #Begin user session by logging the user in
     login_user(user)
@@ -295,7 +294,7 @@ def callback():
 @login_required
 def logout():
     logout_user()
-    return redirect(url_for("index"))
+    return redirect(url_for("login"))
 
 
 #Comments functionality of webpage
@@ -307,18 +306,9 @@ def comment():
 
     if request.method == 'POST':
         comment_text = request.form.get('comment', '')
-        username = session['username']
+        User.comment(current_user.name, comment_text)
 
-        con = get_db()
-        cur = con.cursor()
-
-        # FIX 1: Use parameterized queries to prevent SQL Injection
-        # While not the primary XSS fix, this is a critical security measure.
-        cur.execute("INSERT INTO messages (user, comment) VALUES (?, ?);", (username, comment_text))
-        con.commit()
-        con.close() # Good practice to close the connection
-
-        return redirect(url_for('messages'))
+        return redirect(url_for('comment'))
 
     html = """
     <h2>&#x1F4BB; New Comment</h2>
@@ -329,7 +319,6 @@ def comment():
     </form>
     """
     return render_page(html, title="New Comment")
-    return render_page(html, title="New Comment")
 
 #Message functionality and display on webpage
 @app.route('/messages')
@@ -338,18 +327,11 @@ def messages():
     if not current_user.is_authenticated:
         return redirect(url_for('login'))
 
-    con = get_db()
-    cur = con.cursor()
-    # Using a parameterized query here is also good practice if you had a WHERE clause
-    cur.execute("SELECT user, comment FROM messages ORDER BY id DESC LIMIT 50;")
-    rows = cur.fetchall()
-    con.close()
-
+    rows = User.retrieve_comments()
     # FIX 2: Escape user-provided data before embedding it in HTML
     # This is the primary defense against Stored XSS.
     html = "<h2>&#x1F48C; Messages</h2><ul class='messages'>"
     for user, comment in rows:
-        # Use markupsafe.escape() to convert special characters to HTML entities
         safe_user = escape(user)
         safe_comment = escape(comment)
         html += "<li><div class='meta'><strong>%s</strong></div><div class='msg'>%s</div></li>" % (safe_user, safe_comment)
@@ -455,100 +437,98 @@ def uploaded_file(fname):
 
     return send_file(safe_path, mimetype=mime_type, as_attachment=False, download_name=fname)
 
-#Administrator command line -> Command injection
-@app.route('/run', methods=['GET', 'POST'])
-@login_required
-def run_cmd():
-    if not current_user.is_authenticated:
-        return redirect(url_for('login'))
+#Administrator command line
+# @app.route('/run', methods=['GET', 'POST'])
+# @login_required
+# def run_cmd():
+#     if not current_user.is_authenticated:
+#         return redirect(url_for('login'))
 
-    user = session['username']
-    if user != 'admin':
-        html = """
-        <h2>Admin command runner</h2>
-        <p class="muted">You can view this page but are not authorized to execute commands.</p>
-        """
-        return render_page(html, title="Admin Runner")
+#     if current_user.name != 'admin':
+#         html = """
+#         <h2>Admin command runner</h2>
+#         <p class="muted">You can view this page but are not authorized to execute commands.</p>
+#         """
+#         return render_page(html, title="Admin Runner")
 
-    if request.method == 'POST':
-        raw_cmd_input = request.form.get('cmd', '')
+#     if request.method == 'POST':
+#         raw_cmd_input = request.form.get('cmd', '')
         
-        # --- SECURITY: Define an explicit allowlist of permitted commands ---
-        # This is the most critical security measure. Never allow arbitrary commands.
-        # The key is the command the user types, the value is the actual command to run.
-        # This prevents aliasing and ensures only known, safe commands can be executed.
-        ALLOWED_COMMANDS = {
-            'ping': 'ping'
-        }
+#         # --- SECURITY: Define an explicit allowlist of permitted commands ---
+#         # This is the most critical security measure. Never allow arbitrary commands.
+#         # The key is the command the user types, the value is the actual command to run.
+#         # This prevents aliasing and ensures only known, safe commands can be executed.
+#         ALLOWED_COMMANDS = {
+#             'ping': 'ping'
+#         }
 
-        # Parse the user input into a command and its arguments
-        parts = raw_cmd_input.split()
-        if not parts:
-            return render_page("<h2>Error</h2><p>No command entered.</p>", title="Command Error")
+#         # Parse the user input into a command and its arguments
+#         parts = raw_cmd_input.split()
+#         if not parts:
+#             return render_page("<h2>Error</h2><p>No command entered.</p>", title="Command Error")
 
-        user_cmd_alias = parts[0]
-        args = parts[1:]
+#         user_cmd_alias = parts[0]
+#         args = parts[1:]
 
-        # --- SECURITY: Validate the command against the allowlist ---
-        if user_cmd_alias not in ALLOWED_COMMANDS:
-            return render_page(f"<h2>Error</h2><p>Command '{user_cmd_alias}' is not allowed.</p>", title="Command Error")
+#         # --- SECURITY: Validate the command against the allowlist ---
+#         if user_cmd_alias not in ALLOWED_COMMANDS:
+#             return render_page(f"<h2>Error</h2><p>Command '{user_cmd_alias}' is not allowed.</p>", title="Command Error")
 
-        command_to_run = ALLOWED_COMMANDS[user_cmd_alias]
+#         command_to_run = ALLOWED_COMMANDS[user_cmd_alias]
 
-        try:
-            # --- FIX: Use subprocess.run with a list of arguments ---
-            # This prevents shell injection. The command and its arguments are
-            # passed directly to the OS without being interpreted by a shell.
-            # `capture_output=True` and `text=True` capture the output as a string.
-            # `timeout=10` prevents long-running commands from hanging the server.
-            result = subprocess.run(
-                [command_to_run] + args,
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False # Don't raise an exception on non-zero exit codes
-            )
+#         try:
+#             # --- FIX: Use subprocess.run with a list of arguments ---
+#             # This prevents shell injection. The command and its arguments are
+#             # passed directly to the OS without being interpreted by a shell.
+#             # `capture_output=True` and `text=True` capture the output as a string.
+#             # `timeout=10` prevents long-running commands from hanging the server.
+#             result = subprocess.run(
+#                 [command_to_run] + args,
+#                 capture_output=True,
+#                 text=True,
+#                 timeout=10,
+#                 check=False # Don't raise an exception on non-zero exit codes
+#             )
 
-            # --- SECURITY: Escape the output before displaying it ---
-            # The command's output itself could contain malicious HTML/JS.
-            # We must escape it to prevent Stored XSS.
-            from markupsafe import escape
-            safe_stdout = escape(result.stdout)
-            safe_stderr = escape(result.stderr)
+#             # --- SECURITY: Escape the output before displaying it ---
+#             # The command's output itself could contain malicious HTML/JS.
+#             # We must escape it to prevent Stored XSS.
+#             from markupsafe import escape
+#             safe_stdout = escape(result.stdout)
+#             safe_stderr = escape(result.stderr)
 
-            html = f"""
-            <h2>Command executed</h2>
-            <p class='muted'>Command: <code>{escape(raw_cmd_input)}</code></p>
-            <p class='muted'>Return code: {result.returncode}</p>
-            <h3>Output:</h3>
-            <pre>{safe_stdout}</pre>
-            """
-            if result.stderr:
-                html += f"<h3>Errors:</h3><pre>{safe_stderr}</pre>"
+#             html = f"""
+#             <h2>Command executed</h2>
+#             <p class='muted'>Command: <code>{escape(raw_cmd_input)}</code></p>
+#             <p class='muted'>Return code: {result.returncode}</p>
+#             <h3>Output:</h3>
+#             <pre>{safe_stdout}</pre>
+#             """
+#             if result.stderr:
+#                 html += f"<h3>Errors:</h3><pre>{safe_stderr}</pre>"
             
-            html += f"<p><a href='/run'>Back</a></p>"
-            return render_page(html, title="Command result")
+#             html += f"<p><a href='/run'>Back</a></p>"
+#             return render_page(html, title="Command result")
 
-        except FileNotFoundError:
-            return render_page(f"<h2>Error</h2><p>Command '{command_to_run}' not found on this system.</p>", title="Command Error")
-        except subprocess.TimeoutExpired:
-            return render_page("<h2>Error</h2><p>Command timed out after 10 seconds.</p>", title="Command Error")
-        except Exception as e:
-            # Log the full exception for the admin
-            return render_page(f"<h2>Error</h2><p>An unexpected error occurred: {escape(str(e))}</p>", title="Command Error")
+#         except FileNotFoundError:
+#             return render_page(f"<h2>Error</h2><p>Command '{command_to_run}' not found on this system.</p>", title="Command Error")
+#         except subprocess.TimeoutExpired:
+#             return render_page("<h2>Error</h2><p>Command timed out after 10 seconds.</p>", title="Command Error")
+#         except Exception as e:
+#             # Log the full exception for the admin
+#             return render_page(f"<h2>Error</h2><p>An unexpected error occurred: {escape(str(e))}</p>", title="Command Error")
 
-    html = """
-    <h2>Admin command runner</h2>
-    <p class="muted">Allowed commands: list (e.g., 'list -l /home'), ping (e.g., 'ping -c 3 8.8.8.8')</p>
-    <form method="post" class="form">
-        <label>Command</label>
-        <input name="cmd" value="list -l" class="cmd-input" required>
-        <div><input type="submit" value="Execute" class="btn"></div>
-    </form>
-    """
-    return render_page(html, title="Admin Runner")
+#     html = """
+#     <h2>Admin command runner</h2>
+#     <p class="muted">Allowed commands: list (e.g., 'list -l /home'), ping (e.g., 'ping -c 3 8.8.8.8')</p>
+#     <form method="post" class="form">
+#         <label>Command</label>
+#         <input name="cmd" value="list -l" class="cmd-input" required>
+#         <div><input type="submit" value="Execute" class="btn"></div>
+#     </form>
+#     """
+#     return render_page(html, title="Admin Runner")
 
+if __name__ == "__main__":
+    app.run(ssl_context="adhoc", debug=True)
 
-#Application initialization and web hosting
-if __name__ == '__main__':
-    app.run(host='127.0.0.1', port=5000, debug=True)
