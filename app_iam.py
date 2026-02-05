@@ -1,20 +1,61 @@
+# Core imports
+
 import os
 import sqlite3
-import re 
+import json
+import re
+import sqlite3
 import hashlib
 from markupsafe import escape
 from datetime import datetime
-from flask import Flask, request, redirect, url_for, session, g, render_template_string, send_from_directory
+from flask import Flask, request, redirect, url_for, render_template_string
+from flask_login import (
+    LoginManager,
+    current_user,
+    login_required,
+    login_user,
+    logout_user,
+)
+from oauthlib.oauth2 import WebApplicationClient
+import requests
+from dotenv import load_dotenv
 
-#Folders and DB creation for app functioning
+# Internal imports
+from db import init_db_command
+from user import User
+
+# Configuration
+
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", None)
+GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", None)
+GOOGLE_DISCOVERY_URL = ("https://accounts.google.com/.well-known/openid-configuration")
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(APP_DIR, 'app.db')
 UPLOAD_FOLDER = os.path.join(APP_DIR, 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
-USERCREATE = "INSERT INTO users (username, password) VALUES ('admin', 'admin');"
 
+# Flask setup
 app = Flask(__name__)
+app.secret_key = os.environ.get("APP_SECRET_KEY") or os.urandom(50)
+
+# User session managemenent
+login_manager = LoginManager()
+login_manager.init_app(app)
+
+# DB setup
+
+try:
+    init_db_command()
+except sqlite3.OperationalError:
+    pass
+
+# OAuth 2 client setup
+client = WebApplicationClient(GOOGLE_CLIENT_ID)
+
+# Flask-Login helper to retrieve a user from our db
+@login_manager.user_loader
+def load_user(user_id):
+    return User.get(user_id)
 
 # HTML for webpage serving and creation
 BASE_HTML = """
@@ -74,53 +115,18 @@ BASE_HTML = """
 </html>
 """
 
+def get_google_provider_cfg():
+    return requests.get(GOOGLE_DISCOVERY_URL).json()
+
 # Function for webpage rendering + style.css
 def render_page(content, title=None):
     return render_template_string(BASE_HTML, content=content, title=title)
-
-#DB creation + default users
-def init_db():
-    con = sqlite3.connect(DB_PATH)
-    cur = con.cursor()
-    cur.execute('''
-      CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        username TEXT UNIQUE,
-        password TEXT
-      );
-    ''')
-    cur.execute('''
-      CREATE TABLE IF NOT EXISTS messages (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user TEXT,
-        comment TEXT
-      );
-    ''')
-    try:
-        cur.execute(USERCREATE)
-    except:
-        pass
-    con.commit()
-    con.close()
-
-#Function to get DB for query execution
-def get_db():
-    if 'db' not in g:
-        g.db = sqlite3.connect(DB_PATH)
-    return g.db
-
-#Function to close DB after termination
-@app.teardown_appcontext
-def close_db(error):
-    db = g.pop('db', None)
-    if db is not None:
-        db.close()
 
 #Home page route for webpage: INDEX
 @app.route('/')
 def index():
     #User login required for directed access
-    if 'username' not in session:
+    if not current_user.is_authenticated:
         return redirect(url_for('login'))
 
     html = """
@@ -155,62 +161,74 @@ def validate_text(u):
     return True, ""
 
 #Register form of webpage
-@app.route('/register', methods=['GET', 'POST'])
+@app.route('/register', methods=['POST'])
 def register():
     #If user already logged, register form not shown
-    if 'username' in session:
+    if current_user.is_authenticated:
         return redirect(url_for('index')) 
     if request.method == 'POST':
+        e = request.form.get('email', '')
         u = request.form.get('username', '')
+        i = os.urandom(50) #hash of username
         p = request.form.get('password', '')
-        con = get_db()
-        cur = con.cursor()
         #SQL injection vulnerable via direct formatting and storing plaintext passwords
         try:
             if not validate_text(u) or not validate_text(p):
               raise Exception("Invalidate string")
-            cur.execute("INSERT INTO users (username, password) VALUES (?, ?);", (u, p))
-            con.commit()
+            user = User(id_=i, name=u, email=e)
+            if not User.get(unique_id):
+                User.create(unique_id, users_name, users_email, p)
+            login_user(user)
             return render_page("<h2>Registered</h2><p>Account created. <a href='/login'>Login</a></p>", title="Registered")
         except Exception as e:
             return render_page("<h2>Error registering</h2><p class='alert alert-danger'>%s</p>" % str(e), title="Error")
+    
     html = """
     <h2>Register</h2>
     <form method="post" class="form">
+        <label>Email</label><input name="email" required>
       <label>Username</label><input name="username" required>
       <label>Password</label><input name="password" type="password" required>
       <div><input type="submit" value="Create account" class="btn"></div>
+      </br>
+      <button class="google-btn" onclick="location.href='/login' AND request.method='OTHER'"> <img src="/static/google-icon.svg" alt="Google icon" class="g-icon"> <span>Sign in with Google</span> </button>
     </form>
     """
     return render_page(html, title="Register")
 
 #Login form of webpage
-@app.route('/login', methods=['GET', 'POST'])
+@app.route('/login', methods=['POST'])
 def login():
     #If user already logged, login form not shown, direct access to webpage
-    if 'username' in session:
+    if current_user.is_authenticated:
         return redirect(url_for('index'))
 
     if request.method == 'POST':
         u = request.form.get('username', '')
         p = request.form.get('password', '')
-        con = get_db()
-        cur = con.cursor()
-        #SQL injection vulnerable, unsafe construction
-        query = "SELECT * FROM users WHERE username = '%s' AND password = '%s';" % (u, p)
         try:
-            if not validate_text(u) or not validate_text(p):
-              raise Exception("Invalidate string")
-            cur.execute(query)
-            row = cur.fetchone()
+            user = User(name=u)
+            if not User.get_user(u):
+                return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed")
+            if user.passwd != p:
+                return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed")
+            login_user(user)
+            return redirect(url_for("index"))
         except Exception as e:
-            return render_page("<h2>DB error</h2><p class='muted'>%s</p>" % str(e), title="DB Error")
-        if row:
-            #Weak session handling, no session regeneration
-            session['username'] = u
-            return redirect(url_for('index'))
-        else:
-            return render_page("<h2>Login failed</h2><p class='alert alert-danger'>Invalid credentials</p>", title="Login Failed")
+            return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed")
+
+    if request.method = 'OTHER':
+        # Find out what URL to hit for Google login
+        google_provider_cfg = get_google_provider_cfg()
+        authorization_endpoint = google_provider_cfg["authorization_endpoint"]
+        # Use library to construct the request for Google login and provide
+        # scopes that let you retrieve user's profile from Google
+        request_uri = client.prepare_request_uri(
+            authorization_endpoint,
+            redirect_uri=request.base_url + "/callback",
+            scope=["openid", "email", "profile"],
+        )
+        return redirect(request_uri)
 
     html = """
     <h2>Sign in</h2>
@@ -218,21 +236,73 @@ def login():
       <label>Username</label><input name="username" required>
       <label>Password</label><input name="password" type="password" required>
       <div><input type="submit" value="Sign in" class="btn"></div>
+      </br>
+      <button class="google-btn" onclick="request.method='OTHER'"> <img src="/static/google-icon.svg" alt="Google icon" class="g-icon"> <span>Sign in with Google</span> </button>
     </form>
     """
     return render_page(html, title="Sign in")
 
+@app.route("/login/callback")
+def callback():
+    #Get authorization code Google sent back to you
+    code = request.args.get("code")
+    #Find out what URL to hit to get tokens that allow you to ask for things on behalf of a user
+    google_provider_cfg = get_google_provider_cfg()
+    token_endpoint = google_provider_cfg["token_endpoint"]
+    #Prepare and send a request to get tokens
+    token_url, headers, body = client.prepare_token_request(
+        token_endpoint,
+        authorization_response=request.url,
+        redirect_url=request.base_url,
+        code=code
+    )
+    token_response = requests.post(
+        token_url,
+        headers=headers,
+        data=body,
+        auth=(GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET),
+    )
+
+    #Parse the tokens
+    client.parse_request_body_response(json.dumps(token_response.json()))
+    userinfo_endpoint = google_provider_cfg["userinfo_endpoint"]
+    uri, headers, body = client.add_token(userinfo_endpoint)
+    userinfo_response = requests.get(uri, headers=headers, data=body)
+    if userinfo_response.json().get("email_verified"):
+        unique_id = userinfo_response.json()["sub"]
+        users_email = userinfo_response.json()["email"]
+        users_name = userinfo_response.json()["given_name"]
+    else:
+        return "User email not available or not verified by Google.", 400
+
+    #Create a user in your db with the information provided by Google
+    user = User(
+        id_=unique_id, name=users_name, email=users_email
+    )
+
+    #If not exists add it to the database.
+    if not User.get(unique_id):
+        User.create(unique_id, users_name, users_email, "none") #hash of password
+
+    #Begin user session by logging the user in
+    login_user(user)
+
+    #Send user back to homepage
+    return redirect(url_for("index"))
+
 #Log out
 @app.route('/logout')
+@login_required
 def logout():
-    session.pop('username', None)
-    return redirect(url_for('login'))
+    logout_user()
+    return redirect(url_for("index"))
 
 
 #Comments functionality of webpage
 @app.route('/comment', methods=['GET', 'POST'])
+@login_required
 def comment():
-    if 'username' not in session:
+    if not current_user.is_authenticated:
         return redirect(url_for('login'))
 
     if request.method == 'POST':
@@ -263,8 +333,9 @@ def comment():
 
 #Message functionality and display on webpage
 @app.route('/messages')
+@login_required
 def messages():
-    if 'username' not in session:
+    if not current_user.is_authenticated:
         return redirect(url_for('login'))
 
     con = get_db()
@@ -300,8 +371,9 @@ def allowed_file(filename):
     return ext in ALLOWED_EXTENSIONS
 
 @app.route('/upload', methods=['GET', 'POST'])
+@login_required
 def upload():
-    if 'username' not in session:
+    if not current_user.is_authenticated:
         return redirect(url_for('login'))
 
     if request.method == 'POST':
@@ -345,10 +417,15 @@ def upload():
     return render_page(html, title="Upload")
 
 @app.route('/uploads/<fname>')
+@login_required
 def uploaded_file(fname):
     """
     Securely serves files from the upload folder.
     """
+
+    if not current_user.is_authenticated:
+        return redirect(url_for('login'))
+
     # Prevent directory traversal in the requested filename
     safe_path = os.path.join(UPLOAD_FOLDER, secure_filename(fname))
     
@@ -380,8 +457,9 @@ def uploaded_file(fname):
 
 #Administrator command line -> Command injection
 @app.route('/run', methods=['GET', 'POST'])
+@login_required
 def run_cmd():
-    if 'username' not in session:
+    if not current_user.is_authenticated:
         return redirect(url_for('login'))
 
     user = session['username']
@@ -473,5 +551,4 @@ def run_cmd():
 
 #Application initialization and web hosting
 if __name__ == '__main__':
-    init_db()
     app.run(host='127.0.0.1', port=5000, debug=True)
