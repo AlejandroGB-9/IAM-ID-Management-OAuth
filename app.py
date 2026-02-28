@@ -25,7 +25,6 @@ from db import init_db, init_app
 from user import User
 
 # Configuration
-
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", None)
 GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", None)
 GOOGLE_DISCOVERY_URL = ("https://accounts.google.com/.well-known/openid-configuration")
@@ -116,14 +115,11 @@ BASE_HTML = """
 def get_google_provider_cfg():
     return requests.get(GOOGLE_DISCOVERY_URL).json()
 
-# Function for webpage rendering + style.css
 def render_page(content, title=None):
     return render_template_string(BASE_HTML, content=content, title=title)
 
-#Home page route for webpage: INDEX
 @app.route('/')
 def index():
-    #User login required for directed access
     if not current_user.is_authenticated:
         return redirect(url_for('login'))
 
@@ -146,7 +142,6 @@ def index():
     """
     return render_page(html, title="Home - AdollaSocial")
 
-#Credentials validation
 def validate_text(u):
     if not u:
         return False, "Los campos no pueden estar vacíos."
@@ -156,10 +151,8 @@ def validate_text(u):
         return False, "Nombre de usuario o contraseña inválida. Solo se permiten letras, números, '_' , '-' y '.'."
     return True, ""
 
-#Register form of webpage
 @app.route('/register', methods=['GET','POST'])
 def register():
-    #If user already logged, register form not shown
     if current_user.is_authenticated:
         return redirect(url_for('index')) 
     if request.method == 'POST':
@@ -192,10 +185,8 @@ def register():
     """
     return render_page(html, title="Register")
 
-#   Login form of webpage
 @app.route('/login', methods=['GET','POST'])
 def login():
-    #If user already logged, login form not shown, direct access to webpage
     if current_user.is_authenticated:
         return redirect(url_for('index'))
 
@@ -203,8 +194,7 @@ def login():
         # Find out what URL to hit for Google login
         google_provider_cfg = get_google_provider_cfg()
         authorization_endpoint = google_provider_cfg["authorization_endpoint"]
-        # Use library to construct the request for Google login and provide
-        # scopes that let you retrieve user's profile from Google
+        # Use library to construct the request for Google login and provide scopes that let you retrieve user's profile from Google
         request_uri = client.prepare_request_uri(
             authorization_endpoint,
             redirect_uri=request.base_url + "/callback",
@@ -235,8 +225,7 @@ def login():
             # Find out what URL to hit for Google login
             google_provider_cfg = get_google_provider_cfg()
             authorization_endpoint = google_provider_cfg["authorization_endpoint"]
-            # Use library to construct the request for Google login and provide
-            # scopes that let you retrieve user's profile from Google
+            # Use library to construct the request for Google login and provide scopes that let retrieve user's profile from Google
             request_uri = client.prepare_request_uri(
                 authorization_endpoint,
                 redirect_uri=request.base_url + "/callback",
@@ -267,9 +256,11 @@ def login():
 def callback():
     #Get authorization code Google sent back to you
     code = request.args.get("code")
+    
     #Find out what URL to hit to get tokens that allow you to ask for things on behalf of a user
     google_provider_cfg = get_google_provider_cfg()
     token_endpoint = google_provider_cfg["token_endpoint"]
+    
     #Prepare and send a request to get tokens
     token_url, headers, body = client.prepare_token_request(
         token_endpoint,
@@ -297,7 +288,6 @@ def callback():
         return render_page("<h2>Login failed</h2><p class='alert alert-danger'></p>", title="Login Failed"), 400
 
     #Create a user in your db with the information provided by Google
-
     i = hashlib.sha512(users_name.encode('utf-8')).hexdigest().encode('utf-8')[:16].decode('utf-8', 'ignore')
     passwd = hashlib.sha512((i + "Google").encode('utf-8')).hexdigest()
 
@@ -312,18 +302,14 @@ def callback():
     #Begin user session by logging the user in
     login_user(user)
 
-    #Send user back to homepage
     return redirect(url_for("index"))
 
-#Log out
 @app.route('/logout')
 @login_required
 def logout():
     logout_user()
     return redirect(url_for("login"))
 
-
-#Comments functionality of webpage
 @app.route('/comment', methods=['GET', 'POST'])
 @login_required
 def comment():
@@ -346,7 +332,6 @@ def comment():
     """
     return render_page(html, title="New Comment")
 
-#Message functionality and display on webpage
 @app.route('/messages')
 @login_required
 def messages():
@@ -354,8 +339,7 @@ def messages():
         return redirect(url_for('login'))
 
     rows = User.retrieve_comments()
-    # FIX 2: Escape user-provided data before embedding it in HTML
-    # This is the primary defense against Stored XSS.
+
     html = "<h2>&#x1F48C; Messages</h2><ul class='messages'>"
     for user, comment in rows:
         safe_user = escape(user)
@@ -365,14 +349,9 @@ def messages():
 
     return render_page(html, title="Messages")
 
-# List of allowed extensions. Be as specific as possible.
 ALLOWED_EXTENSIONS = {'txt', 'pdf', 'png', 'jpg', 'jpeg', 'gif'}
 
 def allowed_file(filename):
-    """
-    Checks if the file has an allowed extension.
-    This is a basic first-pass filter, not a guarantee of safety.
-    """
     if '.' not in filename or filename.startswith('.'):
         return False
     ext = filename.rsplit('.', 1)[1].lower()
@@ -390,28 +369,20 @@ def upload():
 
         file = request.files['file']
 
-        # 1. Validate extension FIRST
         if not allowed_file(file.filename):
             return render_page("<h2>Invalid file type</h2><p>Only allowed document/image types are permitted.</p>", title="Upload Error")
 
-        # 2. Sanitize filename and generate a unique, unpredictable name
-        #    This prevents directory traversal and filename collisions.
         original_filename = secure_filename(file.filename)
         file_extension = original_filename.rsplit('.', 1)[1].lower()
         safe_filename = f"{uuid4().hex}.{file_extension}"
 
-        # 3. Define the save path
         target_path = os.path.join(UPLOAD_FOLDER, safe_filename)
 
-        # 4. Save the file
         try:
             file.save(target_path)
         except Exception as e:
-            # Log the error e for debugging
             return render_page("<h2>Upload Failed</h2><p>Could not save the file.</p>", title="Upload Error")
 
-        # 5. Serve the file with a safe Content-Type header
-        #    This is critical and should be handled by a dedicated route.
         html = "<h2>Uploaded</h2><p>Saved as <code>%s</code>. <a href='/view_file/%s'>View</a></p>" % (safe_filename, safe_filename)
         return render_page(html, title="Uploaded")
 
@@ -427,26 +398,19 @@ def upload():
 @app.route('/uploads/<fname>')
 @login_required
 def uploaded_file(fname):
-    """
-    Securely serves files from the upload folder.
-    """
 
     if not current_user.is_authenticated:
         return redirect(url_for('login'))
 
-    # Prevent directory traversal in the requested filename
     safe_path = os.path.join(UPLOAD_FOLDER, secure_filename(fname))
     
-    # Ensure the path is within the UPLOAD_FOLDER to prevent escaping
     if not os.path.abspath(safe_path).startswith(os.path.abspath(UPLOAD_FOLDER)):
-        abort(404) # Or return an error
+        abort(404)
 
     if not os.path.exists(safe_path):
         abort(404)
 
-    # Determine the MIME type to set the correct Content-Type header
-    # This is the most important part to prevent content-sniffing attacks
-    mime_type = 'application/octet-stream' # Default binary type
+    mime_type = 'application/octet-stream'
     ext = fname.rsplit('.', 1)[1].lower()
     if ext in ['png', 'jpg', 'jpeg', 'gif']:
         mime_type = f'image/{ext}'
@@ -455,105 +419,11 @@ def uploaded_file(fname):
     elif ext == 'txt':
         mime_type = 'text/plain'
     
-    # Add Content-Disposition: attachment to force download for non-image files
-    # This prevents the browser from executing HTML/JS files.
     headers = {}
     if mime_type.startswith('text/') or mime_type == 'application/octet-stream':
         headers['Content-Disposition'] = f'attachment; fname="{fname}"'
 
     return send_file(safe_path, mimetype=mime_type, as_attachment=False, download_name=fname)
-
-#Administrator command line
-# @app.route('/run', methods=['GET', 'POST'])
-# @login_required
-# def run_cmd():
-#     if not current_user.is_authenticated:
-#         return redirect(url_for('login'))
-
-#     if current_user.name != 'admin':
-#         html = """
-#         <h2>Admin command runner</h2>
-#         <p class="muted">You can view this page but are not authorized to execute commands.</p>
-#         """
-#         return render_page(html, title="Admin Runner")
-
-#     if request.method == 'POST':
-#         raw_cmd_input = request.form.get('cmd', '')
-        
-#         # --- SECURITY: Define an explicit allowlist of permitted commands ---
-#         # This is the most critical security measure. Never allow arbitrary commands.
-#         # The key is the command the user types, the value is the actual command to run.
-#         # This prevents aliasing and ensures only known, safe commands can be executed.
-#         ALLOWED_COMMANDS = {
-#             'ping': 'ping'
-#         }
-
-#         # Parse the user input into a command and its arguments
-#         parts = raw_cmd_input.split()
-#         if not parts:
-#             return render_page("<h2>Error</h2><p>No command entered.</p>", title="Command Error")
-
-#         user_cmd_alias = parts[0]
-#         args = parts[1:]
-
-#         # --- SECURITY: Validate the command against the allowlist ---
-#         if user_cmd_alias not in ALLOWED_COMMANDS:
-#             return render_page(f"<h2>Error</h2><p>Command '{user_cmd_alias}' is not allowed.</p>", title="Command Error")
-
-#         command_to_run = ALLOWED_COMMANDS[user_cmd_alias]
-
-#         try:
-#             # --- FIX: Use subprocess.run with a list of arguments ---
-#             # This prevents shell injection. The command and its arguments are
-#             # passed directly to the OS without being interpreted by a shell.
-#             # `capture_output=True` and `text=True` capture the output as a string.
-#             # `timeout=10` prevents long-running commands from hanging the server.
-#             result = subprocess.run(
-#                 [command_to_run] + args,
-#                 capture_output=True,
-#                 text=True,
-#                 timeout=10,
-#                 check=False # Don't raise an exception on non-zero exit codes
-#             )
-
-#             # --- SECURITY: Escape the output before displaying it ---
-#             # The command's output itself could contain malicious HTML/JS.
-#             # We must escape it to prevent Stored XSS.
-#             from markupsafe import escape
-#             safe_stdout = escape(result.stdout)
-#             safe_stderr = escape(result.stderr)
-
-#             html = f"""
-#             <h2>Command executed</h2>
-#             <p class='muted'>Command: <code>{escape(raw_cmd_input)}</code></p>
-#             <p class='muted'>Return code: {result.returncode}</p>
-#             <h3>Output:</h3>
-#             <pre>{safe_stdout}</pre>
-#             """
-#             if result.stderr:
-#                 html += f"<h3>Errors:</h3><pre>{safe_stderr}</pre>"
-            
-#             html += f"<p><a href='/run'>Back</a></p>"
-#             return render_page(html, title="Command result")
-
-#         except FileNotFoundError:
-#             return render_page(f"<h2>Error</h2><p>Command '{command_to_run}' not found on this system.</p>", title="Command Error")
-#         except subprocess.TimeoutExpired:
-#             return render_page("<h2>Error</h2><p>Command timed out after 10 seconds.</p>", title="Command Error")
-#         except Exception as e:
-#             # Log the full exception for the admin
-#             return render_page(f"<h2>Error</h2><p>An unexpected error occurred: {escape(str(e))}</p>", title="Command Error")
-
-#     html = """
-#     <h2>Admin command runner</h2>
-#     <p class="muted">Allowed commands: list (e.g., 'list -l /home'), ping (e.g., 'ping -c 3 8.8.8.8')</p>
-#     <form method="post" class="form">
-#         <label>Command</label>
-#         <input name="cmd" value="list -l" class="cmd-input" required>
-#         <div><input type="submit" value="Execute" class="btn"></div>
-#     </form>
-#     """
-#     return render_page(html, title="Admin Runner")
 
 if __name__ == "__main__":
     app.run(ssl_context="adhoc", debug=True)
